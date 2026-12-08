@@ -13,7 +13,7 @@ const TEACHER_USER = (process.env.TEACHER_USERNAME || 'admin').toLowerCase();
 const TEACHER_PASS = process.env.TEACHER_PASSWORD || (process.env.RENDER ? '' : 'teacher123');
 const MONGO = process.env.MONGODB_URI || '';
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
-const AI = !!process.env.ANTHROPIC_API_KEY;
+const AI = /^sk-ant-/.test(process.env.ANTHROPIC_API_KEY || '');
 const anthropic = AI ? new Anthropic() : null;
 
 if (!TEACHER_PASS) { console.error('لازم تحط TEACHER_PASSWORD في متغيرات البيئة'); process.exit(1) }
