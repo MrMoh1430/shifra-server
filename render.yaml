@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: shifra
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: TEACHER_USERNAME
+        value: admin
+      - key: TEACHER_PASSWORD
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
