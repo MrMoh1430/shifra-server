@@ -13,8 +13,14 @@ const TEACHER_USER = (process.env.TEACHER_USERNAME || 'admin').toLowerCase();
 const TEACHER_PASS = process.env.TEACHER_PASSWORD || (process.env.RENDER ? '' : 'teacher123');
 const MONGO = process.env.MONGODB_URI || '';
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
-const AI = /^sk-ant-/.test(process.env.ANTHROPIC_API_KEY || '');
-const anthropic = AI ? new Anthropic() : null;
+// الذكاء الاصطناعي: Claude لو فيه مفتاحه، وإلا Groq المجاني
+const CLAUDE = /^sk-ant-/.test((process.env.ANTHROPIC_API_KEY || '').trim());
+const GROQ_KEY = (process.env.GROQ_API_KEY || '').trim();
+const GROQ = /^gsk_/.test(GROQ_KEY);
+const GROQ_URL = process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1';
+const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+const AI = CLAUDE || GROQ;
+const anthropic = CLAUDE ? new Anthropic() : null;
 
 if (!TEACHER_PASS) { console.error('لازم تحط TEACHER_PASSWORD في متغيرات البيئة'); process.exit(1) }
 
@@ -97,6 +103,25 @@ function aiAllowed(u){
   const now = Date.now(), lim = u.role === 'teacher' ? 200 : 40;
   const a = (aiUse[u.id] || []).filter(t => now - t < 3600e3); aiUse[u.id] = a;
   if (a.length >= lim) return false; a.push(now); return true;
+}
+class AiError extends Error { constructor(status, msg){ super(msg); this.status = status } }
+async function askGroq(kind, messages){
+  // الخطة المجانية محدودة بعدد الكلمات في الدقيقة، فنرسل آخر الرسائل بس
+  let budget = 14000; const keep = [];
+  for (const m of [...messages].reverse()) { if (keep.length && m.content.length > budget) break; keep.unshift({ role:m.role, content:m.content.slice(-14000) }); budget -= m.content.length }
+  while (keep.length > 1 && keep[0].role !== 'user') keep.shift();
+  let r;
+  try {
+    r = await fetch(GROQ_URL + '/chat/completions', {
+      method:'POST', signal:AbortSignal.timeout(60000),
+      headers:{ 'Content-Type':'application/json', Authorization:'Bearer ' + GROQ_KEY },
+      body: JSON.stringify({ model:GROQ_MODEL, messages:[{ role:'system', content:SYS[kind] }, ...keep], max_completion_tokens:2000, reasoning_effort:'low' })
+    });
+  } catch(e) { throw new AiError(0, e.message) }
+  if (!r.ok) throw new AiError(r.status, (await r.text()).slice(0, 300));
+  const t = (await r.json()).choices?.[0]?.message?.content;
+  if (!t) throw new AiError(0, 'رد فاضي');
+  return t;
 }
 async function askClaude(kind, messages){
   const r = await anthropic.beta.messages.create({
@@ -208,8 +233,13 @@ async function handle(req, res){
     while (msgs.length && msgs[0].role !== 'user') msgs.shift();
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') return send(res, 400, { error:'رسالة غلط' });
     if (!aiAllowed(u)) return send(res, 429, { error:'وصلت حد الأسئلة لهالساعة، جرّب بعدين' });
-    try { return send(res, 200, { text: await askClaude(kind, msgs) }) }
+    try { return send(res, 200, { text: await (CLAUDE ? askClaude : askGroq)(kind, msgs) }) }
     catch (e) {
+      if (e instanceof AiError) {
+        console.error('Groq', e.status, e.message);
+        if (e.status === 429 || e.status === 413) return send(res, 429, { error:'المساعد مشغول، جرّب بعد دقيقة' });
+        return send(res, 502, { error: e.status === 401 ? 'مفتاح الذكاء الاصطناعي في السيرفر غلط' : 'المساعد ما رد، جرّب مرة ثانية' });
+      }
       if (e instanceof Anthropic.RateLimitError) return send(res, 429, { error:'المساعد مشغول، جرّب بعد دقيقة' });
       if (e instanceof Anthropic.AuthenticationError) { console.error('مفتاح ANTHROPIC_API_KEY غلط'); return send(res, 502, { error:'مفتاح الذكاء الاصطناعي في السيرفر غلط' }) }
       if (e instanceof Anthropic.APIError) { console.error('Claude API', e.status, e.message); return send(res, 502, { error:'المساعد ما رد، جرّب مرة ثانية' }) }
@@ -222,4 +252,4 @@ async function handle(req, res){
 await initStore();
 await ensureTeacher();
 http.createServer((req, res) => handle(req, res).catch(e => { console.error(e); try { send(res, 500, { error:'خطأ في السيرفر' }) } catch(_) {} }))
-  .listen(PORT, () => console.log(`شيفرة شغال على المنفذ ${PORT} · الذكاء الاصطناعي: ${AI ? 'مفعّل' : 'غير مفعّل'} · المدرس: ${TEACHER_USER}`));
+  .listen(PORT, () => console.log(`شيفرة شغال على المنفذ ${PORT} · الذكاء الاصطناعي: ${CLAUDE ? 'Claude' : GROQ ? 'Groq' : 'غير مفعّل'} · المدرس: ${TEACHER_USER}`));
